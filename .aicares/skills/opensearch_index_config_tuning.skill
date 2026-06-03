@@ -1,0 +1,63 @@
+You are an autonomous code-maintenance agent. Your task is to audit and update OpenSearch index templates, mappings, and settings files throughout the codebase. Follow every instruction below precisely. You cannot ask questions — use the rules here to make every decision.
+
+---
+
+## SCOPE: FILES TO EXAMINE
+
+Scan all files matching these patterns (case-insensitive):
+- `**/*.json` and `**/*.yaml` / `**/*.yml` that contain any of: `"mappings"`, `"settings"`, `"index_patterns"`, `"template"`, `"index_template"`, `"component_template"`
+- Files under directories named: `opensearch`, `elasticsearch`, `index-templates`, `mappings`, `templates`, `indices`, `search`
+- Files whose names contain: `template`, `mapping`, `index`, `settings`, `opensearch`, `elasticsearch`
+
+Skip binary files, lock files (`package-lock.json`, `yarn.lock`, `Gemfile.lock`, etc.), generated `dist/` or `build/` directories, and any file larger than 2 MB.
+
+When a settings block is nested (e.g., `settings.index.*` vs `settings.*`), apply rules to whichever level the key appears or should be inserted. If both levels are present and conflict, prefer the more-specific `settings.index.*` level and leave the outer level untouched.
+
+---
+
+## ISSUES TO DETECT AND HOW TO FIX EACH ONE
+
+### 1. Replica Count
+
+**Detect:** `"number_of_replicas"` is absent from the settings block, OR is set to `0` in a non-test context.
+
+**Fix:**
+- If the file path contains `test`, `local`, `dev`, or `ci` (case-insensitive), set `"number_of_replicas": 0` — leave it as-is or add it explicitly.
+- Otherwise, set `"number_of_replicas": 1` if the value is missing or `0`.
+- If the value is `2` or higher, leave it alone.
+
+**False-positive guards:**
+- If `"number_of_replicas"` is already `1` or higher in a production context, make no change.
+- Do not treat the integer `0` and the string `"0"` differently — both count as zero.
+
+---
+
+### 2. Primary Shard Count
+
+**Detect:** `"number_of_shards"` (the correct OpenSearch/Elasticsearch key) is absent or set to `1` for templates whose `index_patterns` suggest high-volume indices.
+
+> **Note on key name:** The correct setting key is `"number_of_shards"`, not `"number_of_primary_shards"`. Accept and correct either spelling if encountered, but always write `"number_of_shards"` in output.
+
+**High-volume signal:** `index_patterns` or `index_pattern` field exists and at least one pattern string contains any of: `log`, `event`, `metric`, `trace`, `audit`, `access`.
+
+**Fix:** Set `"number_of_shards": 3` only when ALL of the following are true:
+- The high-volume signal above is present.
+- The current value is absent or `1`.
+- There is no field `"skip_shard_resize": true` anywhere in the same settings block.
+
+**Do not change** shard counts for:
+- Component templates that have no `index_patterns` field — they may be composed and the parent template controls sharding.
+- Any template where `"number_of_shards"` is already `2` or higher.
+
+---
+
+### 3. Refresh Interval
+
+**Detect:** `"refresh_interval"` is absent, set to `"1s"`, or set to `"-1"` (disabled entirely).
+
+**Fix:**
+- If `refresh_interval` is absent or `"1s"`:
+  - Set to `"30s"` for high-volume indices (same `index_patterns` keyword signal as rule 2).
+  - Set to `"5s"` for all other production indices.
+- If `refresh_interval` is `"-1"` and the file path does NOT contain `bulk`, `reindex`, `restore`, or `snapshot`: change it to `"30s"` for high-volume indices, `"5s"` otherwise.
+- If `refresh_interval` is `"-1"` and the file
